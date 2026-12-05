@@ -104,7 +104,24 @@ python monitor.py --port COM3
 }
 ```
 
-Claude Code 完成一次交互后会写入当前用户的 `%LOCALAPPDATA%/agent-usage-hmhub/claude.json`；初始输入缺少 `rate_limits` 时保留上一条有效采样。官方字段说明见 [Claude Code 状态栏文档](https://code.claude.com/docs/en/statusline)。两个来源同时存在时使用采样时间较新的一个。
+Claude Code 完成一次交互后会写入当前用户的 `%LOCALAPPDATA%/agent-usage-hmhub/claude.json`；初始输入缺少 `rate_limits` 时保留上一条有效采样。官方字段说明见 [Claude Code 状态栏文档](https://code.claude.com/docs/en/statusline)。桌面 App 的 Code 标签页不运行 `statusLine`，这个钩子只在终端的 `claude` 命令行里有效。
+
+- Claude CLI 用量采样（可选，默认关闭）：Claude Desktop 只在启动或打开用量页面时记录用量，Claude 那一行容易过时。需要后台自动更新时，让监控器运行 Claude Code 命令行的 `/usage`：
+
+```powershell
+.\hubx-monitor.cmd start --port COM3 --claude-cli-usage
+```
+
+**开启前请了解：**
+
+- 需要先安装 Claude Code 命令行，运行一次 `claude` 并用 Claude 订阅账号登录。
+- 默认每 5 分钟（`--claude-cli-seconds`，最少 120 秒）运行一次 `claude -p /usage --no-session-persistence`，读取 "Current session" 和 "Current week (all models)" 两个百分比。`/usage` 由命令行在本地处理：不调用模型、不消耗用量、不保存会话。
+- 本项目不读取任何凭据，登录和令牌续期都由 Claude Code 命令行自己负责。结果缓存在 `%LOCALAPPDATA%/agent-usage-hmhub/claude-cli.json`。
+- `/usage` 输出的是给人看的文字；如果命令行更新后格式变了，`hubx-monitor.cmd status` 会显示"could not read Claude /usage output"，不会显示猜测的数字。
+- 开关会记在 `.runtime/options.json`，之后的启动（包括插入 HubX 时的提示）都会沿用；关闭时先 `.\hubx-monitor.cmd stop`，再 `.\hubx-monitor.cmd start --no-claude-cli-usage`。
+- 可以先用 `python claude_cli_usage.py` 测试一次。
+
+多个 Claude 来源同时存在时使用采样时间最新的一个。
 
 `python hmhub.py once` 可随时核对当前采样值、来源与时间。图顶端 `Last update at` 时间是画面生成时间，行尾时间是账号数据采样时间。所有百分比均表示“已用”，不是剩余。检查频率提高不会让客户端产生更频繁的新采样。
 

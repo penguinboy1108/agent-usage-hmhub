@@ -24,6 +24,9 @@ class ClaudeUsageTests(unittest.TestCase):
         self.cache_patch = patch("hmhub.CACHE", self.cache)
         self.cache_patch.start()
         self.addCleanup(self.cache_patch.stop)
+        cli_patch = patch("hmhub.CLI_CACHE", Path(self.temporary.name) / "cli.json")
+        cli_patch.start()
+        self.addCleanup(cli_patch.stop)
 
     def write_history(self, version, samples):
         self.history.write_text(json.dumps({"version": version, "samples": samples}), encoding="utf-8")

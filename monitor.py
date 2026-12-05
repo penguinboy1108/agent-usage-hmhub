@@ -164,6 +164,8 @@ class UsageMonitor:
         self.last_check_at: float | None = None
         self.check_count = 0
         self.next_time_change: float | None = None
+        self.claude_cli = False
+        self.claude_cli_error: str | None = None
         self.status: dict[str, Any] = {}
 
     def set_status(self, state: str, error: str | None = None) -> str:
@@ -189,6 +191,8 @@ class UsageMonitor:
             "last_check_at": self.last_check_at,
             "checks_since_start": self.check_count,
             "next_time_change_at": self.next_time_change,
+            "claude_cli_usage": self.claude_cli,
+            "claude_cli_usage_error": self.claude_cli_error,
             "port": self.port or "auto", "preview": str(self.output.resolve()),
         }
         write_json(self.runtime / "monitor-status.json", self.status)
@@ -245,6 +249,11 @@ def main() -> int:
     parser.add_argument("--once", action="store_true", help="one update attempt, then exit")
     parser.add_argument("--poll-only", action="store_true",
                         help="disable file events and use continuous polling")
+    parser.add_argument("--claude-cli-usage", action="store_true",
+                        help="opt-in: sample Claude usage by running `claude -p /usage` "
+                             "(local CLI command, no model call)")
+    parser.add_argument("--claude-cli-seconds", type=int, default=300,
+                        help="Claude CLI usage sampling interval; default 300, minimum 120")
     args = parser.parse_args()
     if args.poll_seconds < 5 or args.min_upload_seconds < 60:
         parser.error("poll must be >= 5 seconds and upload interval >= 60 seconds")
@@ -274,6 +283,23 @@ def main() -> int:
                  args.poll_seconds, args.min_upload_seconds, args.idle_refresh_seconds)
         exit_code = 0
         events = None
+        cli = None
+        if args.claude_cli_usage:
+            from claude_cli_usage import UsagePoller
+            cli = UsagePoller(args.claude_cli_seconds)
+            monitor.claude_cli = True
+            LOG.info("Claude CLI usage sampling enabled; interval=%ss", cli.interval)
+
+        def sample_cli() -> bool:
+            fresh = cli.run()
+            if cli.last_error != monitor.claude_cli_error:
+                if cli.last_error:
+                    LOG.warning("Claude CLI usage: %s", cli.last_error)
+                else:
+                    LOG.info("Claude CLI usage sampling working")
+            monitor.claude_cli_error = cli.last_error
+            return fresh
+
         try:
             from source_events import SourceEvents, next_check_delay
             events = SourceEvents(args.runtime_dir)
@@ -282,6 +308,8 @@ def main() -> int:
             monitor.conversation_active = events.active
             LOG.info("Source mode: %s; idle quota polling %s", monitor.source_mode,
                      "disabled" if native else "enabled")
+            if cli is not None:
+                sample_cli()
             state = monitor.poll("startup")
             last_check = time.monotonic()
             if args.once:
@@ -300,7 +328,16 @@ def main() -> int:
                     LOG.info("Quota check triggered: %s", change.reason)
                     monitor.poll(change.reason)
                     last_check = time.monotonic()
+                if cli is not None and cli.delay() <= 0:
+                    if sample_cli():
+                        monitor.poll("Claude CLI usage")
+                        last_check = time.monotonic()
+                    else:
+                        monitor.set_status(monitor.status.get("state", "up to date"),
+                                           monitor.status.get("error"))
                 delay = next_check_delay(monitor, active, native, last_check)
+                if cli is not None:
+                    delay = min(delay, cli.delay())
                 if delay <= 0:
                     monitor.poll("active conversation" if active else "periodic or queued refresh")
                     last_check = time.monotonic()

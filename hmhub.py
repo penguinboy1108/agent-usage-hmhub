@@ -19,6 +19,8 @@ CACHE = (
     / "agent-usage-hmhub"
     / "claude.json"
 )
+# Written by claude_cli_usage.py when opt-in CLI /usage sampling is enabled.
+CLI_CACHE = CACHE.with_name("claude-cli.json")
 STALE_SECONDS = 30 * 60
 
 # Parsed results keyed by path and validated by (mtime_ns, size), so unchanged
@@ -150,13 +152,14 @@ def codex_usage() -> dict[str, Any]:
                    _window(limits.get("secondary"), "used_percent", "resets_at"))
 
 
-def _claude_code_usage() -> dict[str, Any] | None:
+def _claude_code_usage(path: Path | None = None,
+                       source: str = "Claude Code") -> dict[str, Any] | None:
     try:
-        record = json.loads(CACHE.read_text(encoding="utf-8"))
+        record = json.loads((CACHE if path is None else path).read_text(encoding="utf-8"))
         stamp = _epoch(record.get("timestamp"))
         if stamp is None or not 0 < stamp <= time.time() + 300:
             return None
-        return _sample("Claude", "Claude Code", stamp,
+        return _sample("Claude", source, stamp,
                        _window(record.get("five_hour"), "used_percentage", "resets_at"),
                        _window(record.get("seven_day"), "used_percentage", "resets_at"))
     except (OSError, ValueError, TypeError, AttributeError, OverflowError):
@@ -228,7 +231,9 @@ def _claude_desktop_usage() -> dict[str, Any] | None:
 
 
 def claude_usage() -> dict[str, Any]:
-    samples = [item for item in (_claude_code_usage(), _claude_desktop_usage())
+    samples = [item for item in (_claude_code_usage(),
+                                 _claude_code_usage(CLI_CACHE, "Claude CLI"),
+                                 _claude_desktop_usage())
                if item is not None]
     if samples:
         return max(samples, key=lambda item: dt.datetime.fromisoformat(item["sample_time"]).timestamp())
