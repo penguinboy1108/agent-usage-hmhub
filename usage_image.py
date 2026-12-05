@@ -1,45 +1,100 @@
-"""Create an importable HubX quota snapshot. Requires Pillow >= 10.1."""
+"""Render Codex and Claude quota usage as a 320x170 HubX image."""
+
+from __future__ import annotations
+
 import argparse
 from datetime import datetime
 from pathlib import Path
-import re
+from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
-from hmhub import claude, codex
+from hmhub import all_usage
 
 
-def draw_row(draw, y, title, report, labels, accent):
-    draw.text((14, y), title, font=ImageFont.load_default(size=24), fill=accent)
-    values = re.findall(r"(?:primary|secondary|5h|7d) (--|[0-9.]+%)", report)
-    sample = re.search(r"\(sample ([^)]+)\)", report)
-    if sample:
-        draw.text((304, y + 5), sample[1], font=ImageFont.load_default(size=17),
-                  fill="#bdc9d7", anchor="rt")
-    for x, label, value in zip((14, 164), labels, (values + ["--", "--"])[:2]):
-        draw.text((x, y + 34), f"{label}  {value}", font=ImageFont.load_default(size=17),
-                  fill="white")
-        draw.rectangle((x, y + 59, x + 132, y + 64), fill="#354657")
-        if value.endswith("%"):
-            width = round(132 * float(value[:-1]) / 100)
-            if width:
-                draw.rectangle((x, y + 59, x + width - 1, y + 64), fill=accent)
+WIDTH = 320
+HEIGHT = 170
 
 
-def main():
+def _font(size: int, bold: bool = False) -> ImageFont.ImageFont:
+    names = ["seguisb.ttf", "arialbd.ttf"] if bold else ["segoeui.ttf", "arial.ttf"]
+    fonts = Path("C:/Windows/Fonts")
+    for name in names:
+        try:
+            return ImageFont.truetype(fonts / name, size=size)
+        except OSError:
+            pass
+    return ImageFont.load_default(size=size)
+
+
+def _percent(value: Any) -> str:
+    return "--" if value is None else f"{round(float(value), 1):g}%"
+
+
+def _sample(item: dict[str, Any]) -> str:
+    value = item.get("sample_time")
+    if not value:
+        return "waiting"
+    try:
+        stamp = datetime.fromisoformat(value)
+        label = stamp.strftime("%m-%d" if (datetime.now().astimezone() - stamp).days else "%H:%M")
+        return ("old " if item.get("stale") else "") + label
+    except ValueError:
+        return "sampled"
+
+
+def _bar(draw: ImageDraw.ImageDraw, x: int, y: int, width: int,
+         value: float | None, color: str) -> None:
+    draw.rounded_rectangle((x, y, x + width, y + 6), radius=3, fill="#26394b")
+    if value is None:
+        return
+    used = round(width * max(0.0, min(100.0, value)) / 100)
+    if used:
+        draw.rounded_rectangle((x, y, x + used, y + 6), radius=3, fill=color)
+
+
+def _row(draw: ImageDraw.ImageDraw, y: int, item: dict[str, Any], color: str) -> None:
+    draw.text((12, y), item["name"], font=_font(20, bold=True), fill=color)
+    draw.text((307, y + 4), _sample(item), font=_font(12),
+              fill="#edbf69" if item.get("stale") else "#8fa5ba", anchor="rt")
+    values = [item["short"]["used"], item["long"]["used"]]
+    for x, label, value in zip((12, 164), ("5H", "7D"), values):
+        draw.text((x, y + 29), label, font=_font(13, bold=True), fill="#9fb3c7")
+        draw.text((x + 29, y + 27), _percent(value), font=_font(16, bold=True), fill="white")
+        _bar(draw, x, y + 51, 132, value, color)
+
+
+def render(output: Path, demo: bool = False, usage: dict[str, Any] | None = None) -> Path:
+    usage = all_usage() if usage is None else usage
+    if demo:
+        usage["codex"]["short"]["used"] = 25.0
+        usage["codex"]["long"]["used"] = 4.0
+        usage["claude"]["short"]["used"] = 48.0
+        usage["claude"]["long"]["used"] = 16.0
+        now = datetime.now().astimezone().isoformat()
+        usage["codex"]["sample_time"] = now
+        usage["claude"]["sample_time"] = now
+
+    image = Image.new("RGB", (WIDTH, HEIGHT), "#0c1620")
+    draw = ImageDraw.Draw(image)
+    draw.text((12, 5), "DEMO USAGE" if demo else "AI USAGE",
+              font=_font(13, bold=True), fill="#c7d5e3")
+    draw.text((307, 5), datetime.now().strftime("%H:%M"), font=_font(13),
+              fill="#c7d5e3", anchor="rt")
+    draw.line((12, 24, 308, 24), fill="#26394b", width=1)
+    _row(draw, 29, usage["codex"], "#53d9b7")
+    _row(draw, 96, usage["claude"], "#f3a678")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    image.save(output, format="PNG")
+    return output.resolve()
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--demo", action="store_true", help="use explicitly labelled sample values")
+    parser.add_argument("--demo", action="store_true")
     parser.add_argument("--output", type=Path, default=Path("usage.png"))
     args = parser.parse_args()
-    reports = ("primary 32% secondary 9%", "5h 48% 7d 16%") if args.demo else (codex(), claude())
-    image = Image.new("RGB", (320, 180), "#101923")
-    draw = ImageDraw.Draw(image)
-    draw_row(draw, 4, "Codex", reports[0], ("Primary", "Secondary"), "#69e3c3")
-    draw_row(draw, 80, "Claude Code", reports[1], ("5h", "7d"), "#ffb185")
-    footer = "DEMO - sample values" if args.demo else "Used %  |  Snapshot " + datetime.now().strftime("%H:%M")
-    draw.text((14, 155), footer, font=ImageFont.load_default(size=15), fill="#bdc9d7")
-    image.save(args.output, format="PNG")
-    print(args.output.resolve())
+    print(render(args.output, args.demo))
 
 
 if __name__ == "__main__":

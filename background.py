@@ -1,0 +1,71 @@
+"""Start, stop or inspect the local HubX monitor without a console window."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from monitor import DEFAULT_RUNTIME, PROJECT, is_running, read_json
+
+
+def show_status(runtime: Path) -> None:
+    running = is_running(runtime)
+    data = read_json(runtime / "monitor-status.json")
+    print("Running" if running else "Stopped", "-", data.get("state", "not started"))
+    if running and data.get("last_upload_at"):
+        print("Last upload:", dt.datetime.fromtimestamp(data["last_upload_at"]).astimezone().isoformat())
+    if running and data.get("error"):
+        print("Retrying:", data["error"])
+    print("Log:", runtime / "monitor.log")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("start", "stop", "status"), nargs="?", default="start")
+    parser.add_argument("--port", help="serial port; auto-detected by default")
+    parser.add_argument("--runtime-dir", type=Path, default=DEFAULT_RUNTIME)
+    args = parser.parse_args()
+    runtime = args.runtime_dir.resolve()
+    runtime.mkdir(parents=True, exist_ok=True)
+    if args.action == "status":
+        show_status(runtime)
+        return 0
+    if args.action == "stop":
+        if not is_running(runtime):
+            show_status(runtime)
+            return 0
+        (runtime / "stop.request").touch()
+        deadline = time.monotonic() + 5
+        while is_running(runtime) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        show_status(runtime)
+        return 0
+    if is_running(runtime):
+        show_status(runtime)
+        return 0
+    command = [sys.executable, "-u", str(PROJECT / "monitor.py"), "--runtime-dir", str(runtime)]
+    if args.port:
+        command.extend(("--port", args.port))
+    options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+    process = subprocess.Popen(command, cwd=PROJECT, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
+    deadline = time.monotonic() + 5
+    while process.poll() is None and time.monotonic() < deadline:
+        if (is_running(runtime)
+                and read_json(runtime / "monitor-status.json").get("pid") == process.pid):
+            break
+        time.sleep(0.2)
+    if process.poll() is not None:
+        print("Monitor could not start. Check:", runtime / "monitor.log")
+        return 1
+    show_status(runtime)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
