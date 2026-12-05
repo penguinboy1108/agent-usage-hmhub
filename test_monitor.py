@@ -6,7 +6,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from monitor import RuntimeLock, UsageMonitor, is_running, usage_signature
+from monitor import (DEFAULT_IDLE_REFRESH_SECONDS, RuntimeLock, UsageMonitor, is_running,
+                     next_time_change, usage_signature)
+from source_events import next_check_delay
 
 
 def quota():
@@ -23,7 +25,8 @@ class MonitorTests(unittest.TestCase):
         self.data = quota()
         self.patches = [
             patch("monitor.all_usage", side_effect=lambda: copy.deepcopy(self.data)),
-            patch("monitor.render"), patch("monitor.image_to_rgb565", return_value=b"frame"),
+            patch("monitor.render_image"), patch("monitor.save_preview"),
+            patch("monitor.frame_from_image", return_value=b"frame"),
             patch("monitor.HubX"),
         ]
         self.mocks = [p.start() for p in self.patches]
@@ -55,18 +58,44 @@ class MonitorTests(unittest.TestCase):
         self.hub.assert_called_once()
         self.assertEqual(restarted.last_upload_reason, "usage changed")
 
-    def test_unchanged_usage_refreshes_at_fifteen_minutes_not_before(self):
+    def test_sub_percent_noise_does_not_trigger_flash_write(self):
+        before = usage_signature(self.data)
+        self.data["codex"]["long"]["used"] = 7.3
+        self.assertEqual(before, usage_signature(self.data))
+        self.data["codex"]["long"]["used"] = 7.6
+        self.assertNotEqual(before, usage_signature(self.data))
+
+    def test_time_driven_changes_are_scheduled_without_idle_refresh(self):
+        now = 1_800_000_000.0
+        sample = __import__("datetime").datetime.fromtimestamp(now - 60).astimezone().isoformat()
+        for item in self.data.values():
+            item.update(sample_time=sample)
+            item["short"]["resets_at"] = None
+            item["long"]["resets_at"] = None
+        # Fresh sample: the next screen change is the 30-minute stale marker.
+        self.assertAlmostEqual(next_time_change(self.data, now), now - 60 + 1800 + 1)
+        self.data["codex"]["short"]["resets_at"] = now + 120
+        self.assertAlmostEqual(next_time_change(self.data, now), now + 121)
+        monitor = self.create_monitor()
+        monitor.status = {"state": "up to date"}
+        monitor.last_upload = now
+        monitor.next_time_change = now + 121
+        with patch("source_events.time.time", return_value=now):
+            delay = next_check_delay(monitor, active=False, native_events=True, last_check=0)
+        self.assertAlmostEqual(delay, 121)
+
+    def test_unchanged_usage_refreshes_at_idle_interval_not_before(self):
         first = self.create_monitor()
         self.assertEqual(first.poll(), "uploaded")
         uploaded_at = first.last_upload
         self.hub.reset_mock()
         self.mocks[1].reset_mock()
         restarted = self.create_monitor()
-        with patch("monitor.time.time", return_value=uploaded_at + 899):
+        with patch("monitor.time.time", return_value=uploaded_at + DEFAULT_IDLE_REFRESH_SECONDS - 1):
             self.assertEqual(restarted.poll(), "up to date")
         self.hub.assert_not_called()
         self.mocks[1].assert_not_called()
-        with patch("monitor.time.time", return_value=uploaded_at + 900):
+        with patch("monitor.time.time", return_value=uploaded_at + DEFAULT_IDLE_REFRESH_SECONDS):
             self.assertEqual(restarted.poll(), "uploaded")
         self.assertEqual(restarted.last_upload_reason, "periodic refresh")
         self.mocks[1].assert_called_once()

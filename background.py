@@ -53,8 +53,13 @@ def main() -> int:
             show_status(runtime)
             return 0
         (runtime / "stop.request").touch()
-        deadline = time.monotonic() + 5
-        while is_running(runtime) and time.monotonic() < deadline:
+        # An in-flight image upload may take up to its 150 s timeout to finish.
+        start = time.monotonic()
+        notified = False
+        while is_running(runtime) and time.monotonic() - start < 170:
+            if not notified and time.monotonic() - start > 5:
+                print("Waiting for the current HubX upload to finish...", flush=True)
+                notified = True
             time.sleep(0.2)
         show_status(runtime)
         return 0

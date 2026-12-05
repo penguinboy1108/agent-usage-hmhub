@@ -44,7 +44,7 @@ The monitor normally waits for native filesystem notifications instead of contin
 
 When a quota value or stale-data status changes, the display updates as soon as the minimum upload interval allows. Successful uploads remain at least **60 seconds** apart; changes during that interval are combined into the latest snapshot. A conversation ending does not force a flash write when the displayed values are unchanged.
 
-If nothing changes, the monitor refreshes the image **15 minutes** after the last successful upload. Restarting preserves the last upload record and does not bypass the minimum interval.
+If nothing changes, the monitor refreshes the image **6 hours** after the last successful upload (each refresh is a full Flash write, and it only updates the `Last update at` label). Clock-driven changes - the `old` marker after 30 minutes and expired 5h/7d windows - are scheduled for the exact moment they happen, so they do not depend on this refresh. Percentages are shown and compared in whole percent, so sub-1% noise does not cause uploads. Restarting preserves the last upload record and does not bypass the minimum interval.
 
 Filesystem monitoring uses `watchdog` and native Windows directory notifications. If monitoring cannot start, the program falls back to continuous polling. Use `--poll-only` to select that fallback explicitly. Codex session-log event names are an internal client format verified on the test PC, not a guaranteed public API.
 
@@ -53,10 +53,10 @@ A new sample timestamp alone does not count as a quota change; the periodic refr
 The image upload channel writes to device **flash storage**. The one-minute interval is an application rate limit, not a verified flash-endurance guarantee; active use causes more writes than the previous 15-minute minimum. Increase `--min-upload-seconds` to reduce upload frequency. The polling and unchanged-screen refresh intervals are also configurable:
 
 ```powershell
-python monitor.py --port COM3 --poll-seconds 15 --min-upload-seconds 60 --idle-refresh-seconds 900
+python monitor.py --port COM3 --poll-seconds 15 --min-upload-seconds 60 --idle-refresh-seconds 21600
 ```
 
-The top-right `UPD HH:MM` label is the image generation time, not a live clock. The time beside each account is that account's sample time.
+The top-right `Last update at HH:MM` label is the image generation time, not a live clock. The time beside each account is that account's sample time.
 
 ## Run in the background
 

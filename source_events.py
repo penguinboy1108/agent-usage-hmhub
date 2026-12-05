@@ -226,6 +226,9 @@ def next_check_delay(monitor: Any, active: bool, native_events: bool,
     if monitor.status.get("state") in ("device or data unavailable", "retry pending"):
         return max(0.0, monitor.retry_after - mono)
     deadlines = [max(0.0, monitor.last_upload + monitor.idle_refresh_seconds - now)]
+    # Stale marker / window expiry change the screen with no file event.
+    if getattr(monitor, "next_time_change", None) is not None:
+        deadlines.append(max(0.0, monitor.next_time_change - now))
     if active or not native_events:
         deadlines.append(max(0.0, last_check + monitor.poll_seconds - mono))
     if monitor.status.get("state") == "waiting for upload interval":
