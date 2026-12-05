@@ -36,9 +36,17 @@ Replace `H:\hmhub` and `COM3` with the project location and serial port on your 
 
 ## Refresh policy
 
-The monitor checks local data every **15 seconds**. When a quota value or stale-data status changes, it updates the display on the next check that satisfies the minimum upload interval. Successful uploads are at least **60 seconds** apart; changes during that interval are combined into the latest snapshot.
+The monitor normally waits for native filesystem notifications instead of continuously reading quota files:
+
+- **Codex:** local session events identify active and completed turns. During an active turn, quota checks run every **15 seconds**. A completion event triggers another check without waiting for the next polling tick.
+- **Claude Desktop / Claude Code:** a quota-cache change triggers a check. Claude Desktop has no conversation-completion integration here; fresh values depend on the client writing a new cache sample.
+- **Idle:** no 15-second quota polling. The monitor waits for file changes, a pending upload/retry, or the periodic image refresh.
+
+When a quota value or stale-data status changes, the display updates as soon as the minimum upload interval allows. Successful uploads remain at least **60 seconds** apart; changes during that interval are combined into the latest snapshot. A conversation ending does not force a flash write when the displayed values are unchanged.
 
 If nothing changes, the monitor refreshes the image **15 minutes** after the last successful upload. Restarting preserves the last upload record and does not bypass the minimum interval.
+
+Filesystem monitoring uses `watchdog` and native Windows directory notifications. If monitoring cannot start, the program falls back to continuous polling. Use `--poll-only` to select that fallback explicitly. Codex session-log event names are an internal client format verified on the test PC, not a guaranteed public API.
 
 A new sample timestamp alone does not count as a quota change; the periodic refresh updates those timestamps. Images are rendered and converted only when an upload is due. Idle checks do not repeatedly regenerate the PNG.
 
@@ -62,7 +70,7 @@ Start, inspect, or stop the monitor from PowerShell:
 
 You can also double-click `hubx-monitor.cmd` to start with automatic device detection.
 
-The terminal does not need to stay open after startup. Windows startup registration is not configured. Status files and rotating logs are stored in the project's `.runtime` directory. A process lock prevents duplicate instances.
+The terminal does not need to stay open after startup. The monitor itself is not registered to start at Windows sign-in; an optional USB prompt listener is described below. Status files and rotating logs are stored in the project's `.runtime` directory. A process lock prevents duplicate instances. `status` shows the source mode, conversation activity, last check reason, and check count.
 
 The monitor retries approximately once a minute if USB is disconnected or another program holds the serial port. The stop command requests a graceful exit from this project's monitor only.
 
@@ -71,6 +79,30 @@ To keep logs visible in a terminal instead:
 ```powershell
 python monitor.py --port COM3
 ```
+
+## Prompt when HubX is plugged in (Windows)
+
+Install the optional listener once for the current Windows user:
+
+```powershell
+.\hubx-usb.cmd install
+.\hubx-usb.cmd status
+```
+
+The listener waits for Windows USB-interface notifications for **C019:B300**. When exactly one HubX is connected and the monitor is not running, it asks whether to start the monitor. **Yes** starts it; **No** does nothing and suppresses repeated prompts until reconnection. An already-running monitor is never started again. Multiple matching devices require manual port selection.
+
+Installation creates the current user's `AgentUsageHMHubXPrompt` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, pointing to this project's `usb_prompt.py` through `pythonw.exe`. It starts the listener immediately and again after sign-in. Keep Python and the project at their installed paths. No administrator service or device firmware changes are involved.
+
+To stop the listener for the current session, or remove its startup registration:
+
+```powershell
+.\hubx-usb.cmd stop
+.\hubx-usb.cmd uninstall
+```
+
+These commands affect the prompt listener, not a monitor that is already running; use `hubx-monitor.cmd stop` for that. Listener logs are in `.runtime/usb-prompt.log`. A non-interactive registration check is available with `python usb_prompt.py check`.
+
+Each PC needs its own one-time setup. Plugging the hub into an unconfigured PC does not run software automatically. A physical unplug/replug is needed to verify the complete arrival-and-prompt interaction on a particular PC.
 
 ## Usage data sources
 
@@ -87,7 +119,7 @@ Automatically searches:
 
 The client's v1/v2 history formats have been checked locally: `fh` is the five-hour usage percentage and `sd` is the seven-day percentage. In v2, `t` is a timestamp in milliseconds and the values are under `u`. Only quota snapshots are read; cookies and login credentials are not read. Set `HMHUB_CLAUDE_HISTORY` to use a different history-file path.
 
-Claude Desktop updates this file itself. The monitor cannot produce fresh account data when the client is not running, has not refreshed usage, or has paused its background sampling. Opening the client's usage panel can trigger a refresh.
+Claude Desktop updates this file itself. The monitor cannot produce fresh account data when the client is not running, has not refreshed usage, or has paused its background sampling. Opening the client's usage panel can trigger a refresh. File-change notifications react to new cache samples; they do not force a fresh service query at the end of every conversation.
 
 Samples older than 30 minutes are marked `old`. When a snapshot has no reset timestamp, its five-hour and seven-day values become `--` after five hours and seven days respectively. This is an internal client cache format and may change in future releases.
 
@@ -112,6 +144,6 @@ Run `python hmhub.py once` at any time to check values, sources, and sample time
 
 ## Moving to another PC
 
-Copy the project code, install the two dependencies, and sign in to the appropriate clients on that PC. Adjust paths and the serial port if necessary.
+Copy the project code, install the dependencies in `requirements.txt`, and sign in to the appropriate clients on that PC. Adjust paths and the serial port if necessary. Install the USB prompt listener separately on each PC if wanted.
 
 Do not copy personal account credentials, session logs, usage caches, or `.runtime`. Without network access, saved snapshots can still be displayed; the clients need access to their respective services to obtain fresh account usage.

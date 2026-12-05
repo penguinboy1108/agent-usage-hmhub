@@ -1,4 +1,4 @@
-"""Update changed quotas with one-minute throttling and a 15-minute idle refresh."""
+"""Observe quota/turn events, check active chats every 15s, and refresh idle screens."""
 
 from __future__ import annotations
 
@@ -126,6 +126,11 @@ class UsageMonitor:
                             and 0 < last_upload <= time.time() else 0.0)
         self.retry_after = 0.0
         self.last_upload_reason = saved.get("upload_reason")
+        self.source_mode = "polling"
+        self.conversation_active = False
+        self.last_check_reason = "startup"
+        self.last_check_at: float | None = None
+        self.check_count = 0
         self.status: dict[str, Any] = {}
 
     def set_status(self, state: str, error: str | None = None) -> str:
@@ -145,12 +150,20 @@ class UsageMonitor:
             "idle_refresh_seconds": self.idle_refresh_seconds,
             "poll_seconds": self.poll_seconds,
             "last_upload_reason": self.last_upload_reason,
+            "source_mode": self.source_mode,
+            "conversation_active": self.conversation_active,
+            "last_check_reason": self.last_check_reason,
+            "last_check_at": self.last_check_at,
+            "checks_since_start": self.check_count,
             "port": self.port or "auto", "preview": str(self.output.resolve()),
         }
         write_json(self.runtime / "monitor-status.json", self.status)
         return state
 
-    def poll(self) -> str:
+    def poll(self, reason: str = "scheduled check") -> str:
+        self.last_check_reason = reason
+        self.last_check_at = time.time()
+        self.check_count += 1
         try:
             usage = all_usage()
             signature = usage_signature(usage)
@@ -194,6 +207,8 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=PROJECT / "usage.png")
     parser.add_argument("--runtime-dir", type=Path, default=DEFAULT_RUNTIME)
     parser.add_argument("--once", action="store_true", help="one update attempt, then exit")
+    parser.add_argument("--poll-only", action="store_true",
+                        help="disable file events and use continuous polling")
     args = parser.parse_args()
     if args.poll_seconds < 5 or args.min_upload_seconds < 60:
         parser.error("poll must be >= 5 seconds and upload interval >= 60 seconds")
@@ -222,18 +237,44 @@ def main() -> int:
         LOG.info("Local monitor started; poll=%ss, minimum upload interval=%ss, idle refresh=%ss",
                  args.poll_seconds, args.min_upload_seconds, args.idle_refresh_seconds)
         exit_code = 0
+        events = None
         try:
-            while not stop_file.exists():
-                state = monitor.poll()
-                if args.once:
-                    exit_code = int(state in ("device or data unavailable", "retry pending"))
+            from source_events import SourceEvents, next_check_delay
+            events = SourceEvents(args.runtime_dir)
+            native = not args.once and not args.poll_only and events.start()
+            monitor.source_mode = "filesystem events" if native else "polling"
+            monitor.conversation_active = events.active
+            LOG.info("Source mode: %s; idle quota polling %s", monitor.source_mode,
+                     "disabled" if native else "enabled")
+            state = monitor.poll("startup")
+            last_check = time.monotonic()
+            if args.once:
+                exit_code = int(state in ("device or data unavailable", "retry pending"))
+            while not args.once and not stop_file.exists():
+                change = events.drain()
+                if change.stop:
                     break
-                until = time.monotonic() + args.poll_seconds
-                while not stop_file.exists() and time.monotonic() < until:
-                    time.sleep(min(1.0, max(0.0, until - time.monotonic())))
+                active = events.active
+                if active != monitor.conversation_active:
+                    monitor.conversation_active = active
+                    LOG.info("Conversation activity: %s", "active" if active else "idle")
+                    monitor.set_status(monitor.status.get("state", "up to date"),
+                                       monitor.status.get("error"))
+                if change.refresh:
+                    LOG.info("Quota check triggered: %s", change.reason)
+                    monitor.poll(change.reason)
+                    last_check = time.monotonic()
+                delay = next_check_delay(monitor, active, native, last_check)
+                if delay <= 0:
+                    monitor.poll("active conversation" if active else "periodic or queued refresh")
+                    last_check = time.monotonic()
+                else:
+                    events.wait(delay if native else min(1.0, delay))
         except KeyboardInterrupt:
             pass
         finally:
+            if events is not None:
+                events.close()
             monitor.set_status("stopped", monitor.status.get("error"))
             LOG.info("Local monitor stopped")
         return exit_code

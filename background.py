@@ -24,6 +24,11 @@ def show_status(runtime: Path) -> None:
               "seconds; minimum upload gap:",
               data.get("min_upload_seconds"), "seconds; unchanged screen refresh:",
               data["idle_refresh_seconds"], "seconds")
+    if running and data.get("source_mode"):
+        print("Sources:", data["source_mode"], "- conversation",
+              "active" if data.get("conversation_active") else "idle")
+        print("Last check:", data.get("last_check_reason"),
+              "- checks since start:", data.get("checks_since_start"))
     if running and data.get("next_idle_refresh_at"):
         print("Next periodic refresh:",
               dt.datetime.fromtimestamp(data["next_idle_refresh_at"]).astimezone().isoformat())
