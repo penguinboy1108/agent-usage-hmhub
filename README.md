@@ -28,7 +28,15 @@ python hubx_serial.py --port COM3 probe
 python hubx_serial.py --port COM3 upload usage.png
 ```
 
-官网的“下载”路径会写设备 FLASH。长期运行时使用带 15 分钟写入保护的监控器；本地数据每 15 秒检查一次，数值或数据过期状态变化并满足最小间隔才写屏。单纯的时钟、采样时间变化不会触发写屏，重启也保留写入间隔。
+监控器默认每 15 秒检查本地数据：用量数值或过期状态变化时，在满足最小写入间隔的下一轮检查更新屏幕；没有变化时，距离上次成功写屏满 15 分钟也会刷新一次画面时间。两次成功写屏至少间隔 60 秒，期间变化会合并为最新值；重启保留上次写屏记录，不会绕过间隔。“检查”不代表每次都绘图、上传。
+
+单纯的采样时间变化不计为用量变化，由 15 分钟定时刷新更新。仅在确实需要写屏时才绘图和转换像素，空闲检查不重复生成 PNG。顶部 `UPD HH:MM` 表示上次画面生成时间，不是实时钟表。
+
+当前仍通过图片下载通道写设备 FLASH；这个一分钟间隔是程序的限流策略，不是已验证的 Flash 寿命保证，活跃使用时写入次数会比旧版 15 分钟间隔更多。可以用 `--min-upload-seconds` 增大最小间隔，或用 `--poll-seconds`、`--idle-refresh-seconds` 调整检查与无变化刷新周期：
+
+```powershell
+python monitor.py --port COM3 --poll-seconds 15 --min-upload-seconds 60 --idle-refresh-seconds 900
+```
 
 后台启动、查看状态、停止（PowerShell 或双击启动文件均可）：
 
@@ -64,6 +72,6 @@ python monitor.py --port COM3
 
 Claude Code 完成一次交互后会写入当前用户的 `%LOCALAPPDATA%/agent-usage-hmhub/claude.json`；初始输入缺少 `rate_limits` 时保留上一条有效采样。官方字段说明见 [Claude Code 状态栏文档](https://code.claude.com/docs/en/statusline)。两个来源同时存在时使用采样时间较新的一个。
 
-`python hmhub.py once` 可随时核对当前采样值、来源与时间。图顶端时间是画面生成时间，行尾时间是账号数据采样时间。所有百分比均表示“已用”，不是剩余。
+`python hmhub.py once` 可随时核对当前采样值、来源与时间。图顶端 `UPD` 时间是画面生成时间，行尾时间是账号数据采样时间。所有百分比均表示“已用”，不是剩余。检查频率提高不会让客户端产生更频繁的新采样。
 
 换到公司电脑时复制本目录的代码、安装两个依赖，在那台电脑登录对应客户端；不要复制个人账号凭据、会话、用量缓存或 `.runtime`。没有网络时可以显示已保存的快照；客户端取得最新账号用量仍需要访问相应服务。

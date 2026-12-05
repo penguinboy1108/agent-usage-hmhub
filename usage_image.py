@@ -79,7 +79,7 @@ def render(output: Path, demo: bool = False, usage: dict[str, Any] | None = None
     draw = ImageDraw.Draw(image)
     draw.text((12, 5), "DEMO USAGE" if demo else "AI USAGE",
               font=_font(13, bold=True), fill="#c7d5e3")
-    draw.text((307, 5), datetime.now().strftime("%H:%M"), font=_font(13),
+    draw.text((307, 5), "UPD " + datetime.now().strftime("%H:%M"), font=_font(13),
               fill="#c7d5e3", anchor="rt")
     draw.line((12, 24, 308, 24), fill="#26394b", width=1)
     _row(draw, 29, usage["codex"], "#53d9b7")

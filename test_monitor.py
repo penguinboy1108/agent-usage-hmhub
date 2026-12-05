@@ -1,4 +1,4 @@
-"""Flash cooldown, reconnection and single-instance behavior without hardware."""
+"""Changed-quota updates, periodic refresh and reconnection without hardware."""
 
 import copy
 from pathlib import Path
@@ -41,18 +41,51 @@ class MonitorTests(unittest.TestCase):
         self.data["claude"]["stale"] = True
         self.assertNotEqual(before, usage_signature(self.data))
 
-    def test_success_persists_cooldown_across_restart(self):
+    def test_changed_usage_updates_after_one_minute_and_survives_restart(self):
         first = self.create_monitor()
         self.assertEqual(first.poll(), "uploaded")
         self.hub.reset_mock()
         restarted = self.create_monitor()
         self.assertEqual(restarted.poll(), "up to date")
         self.data["claude"]["short"]["used"] = 10.0
-        self.assertEqual(restarted.poll(), "waiting for flash cooldown")
+        self.assertEqual(restarted.poll(), "waiting for upload interval")
         self.hub.assert_not_called()
-        with patch("monitor.time.time", return_value=first.last_upload + 901):
+        with patch("monitor.time.time", return_value=first.last_upload + 61):
             self.assertEqual(restarted.poll(), "uploaded")
         self.hub.assert_called_once()
+        self.assertEqual(restarted.last_upload_reason, "usage changed")
+
+    def test_unchanged_usage_refreshes_at_fifteen_minutes_not_before(self):
+        first = self.create_monitor()
+        self.assertEqual(first.poll(), "uploaded")
+        uploaded_at = first.last_upload
+        self.hub.reset_mock()
+        self.mocks[1].reset_mock()
+        restarted = self.create_monitor()
+        with patch("monitor.time.time", return_value=uploaded_at + 899):
+            self.assertEqual(restarted.poll(), "up to date")
+        self.hub.assert_not_called()
+        self.mocks[1].assert_not_called()
+        with patch("monitor.time.time", return_value=uploaded_at + 900):
+            self.assertEqual(restarted.poll(), "uploaded")
+        self.assertEqual(restarted.last_upload_reason, "periodic refresh")
+        self.mocks[1].assert_called_once()
+
+    def test_multiple_changes_within_minute_are_combined_into_latest_sample(self):
+        monitor = self.create_monitor()
+        self.assertEqual(monitor.poll(), "uploaded")
+        uploaded_at = monitor.last_upload
+        self.hub.reset_mock()
+        self.mocks[1].reset_mock()
+        self.data["claude"]["short"]["used"] = 10.0
+        with patch("monitor.time.time", return_value=uploaded_at + 20):
+            self.assertEqual(monitor.poll(), "waiting for upload interval")
+        self.data["claude"]["short"]["used"] = 12.0
+        with patch("monitor.time.time", return_value=uploaded_at + 60):
+            self.assertEqual(monitor.poll(), "uploaded")
+        self.hub.assert_called_once()
+        rendered_usage = self.mocks[1].call_args.kwargs["usage"]
+        self.assertEqual(rendered_usage["claude"]["short"]["used"], 12.0)
 
     def test_disconnection_retries_without_marking_upload_successful(self):
         monitor = self.create_monitor()

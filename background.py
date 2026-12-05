@@ -19,6 +19,14 @@ def show_status(runtime: Path) -> None:
     print("Running" if running else "Stopped", "-", data.get("state", "not started"))
     if running and data.get("last_upload_at"):
         print("Last upload:", dt.datetime.fromtimestamp(data["last_upload_at"]).astimezone().isoformat())
+    if running and data.get("idle_refresh_seconds"):
+        print("Policy: check every", data.get("poll_seconds"),
+              "seconds; minimum upload gap:",
+              data.get("min_upload_seconds"), "seconds; unchanged screen refresh:",
+              data["idle_refresh_seconds"], "seconds")
+    if running and data.get("next_idle_refresh_at"):
+        print("Next periodic refresh:",
+              dt.datetime.fromtimestamp(data["next_idle_refresh_at"]).astimezone().isoformat())
     if running and data.get("error"):
         print("Retrying:", data["error"])
     print("Log:", runtime / "monitor.log")
