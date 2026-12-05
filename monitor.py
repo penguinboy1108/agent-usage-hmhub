@@ -1,8 +1,9 @@
-"""Observe quota/turn events, check active chats every 15s, and refresh idle screens."""
+"""Observe quota/turn events, check active chats every 15s, and refresh screens only on change."""
 
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import json
 import logging
@@ -14,9 +15,9 @@ import tempfile
 import time
 from typing import Any
 
-from hmhub import all_usage
-from hubx_serial import HubX, image_to_rgb565
-from usage_image import render
+from hmhub import STALE_SECONDS, all_usage
+from hubx_serial import HubX, frame_from_image
+from usage_image import display_percent, render_image, save_preview
 
 
 PROJECT = Path(__file__).resolve().parent
@@ -24,7 +25,7 @@ DEFAULT_RUNTIME = PROJECT / ".runtime"
 LOG = logging.getLogger("hmhub")
 DEFAULT_POLL_SECONDS = 15
 DEFAULT_MIN_UPLOAD_SECONDS = 60
-DEFAULT_IDLE_REFRESH_SECONDS = 900
+DEFAULT_IDLE_REFRESH_SECONDS = 6 * 3600
 
 
 def read_json(path: Path) -> dict[str, Any]:
@@ -93,16 +94,47 @@ def is_running(runtime: Path) -> bool:
         return True
 
 
+def next_time_change(usage: dict[str, Any], now: float | None = None) -> float | None:
+    """Earliest future time at which the screen changes without new samples.
+
+    The stale marker and expired windows are derived from the clock, so the
+    monitor schedules a check for that moment instead of relying on a frequent
+    idle refresh (each refresh is a full Flash write).
+    """
+    now = time.time() if now is None else now
+    moments: list[float] = []
+    for name in ("codex", "claude"):
+        item = usage.get(name) or {}
+        stamp = None
+        if item.get("sample_time"):
+            try:
+                stamp = dt.datetime.fromisoformat(item["sample_time"]).timestamp()
+            except (TypeError, ValueError):
+                stamp = None
+        if stamp is not None and not item.get("stale"):
+            moments.append(stamp + STALE_SECONDS)
+        for key, max_age in (("short", 5 * 3600), ("long", 7 * 86400)):
+            window = item.get(key) or {}
+            if window.get("used") is None:
+                continue
+            if window.get("resets_at") is not None:
+                moments.append(float(window["resets_at"]))
+            elif stamp is not None:
+                moments.append(stamp + max_age)
+    future = [moment + 1 for moment in moments if moment + 1 > now]
+    return min(future) if future else None
+
+
 def usage_signature(usage: dict[str, Any]) -> str:
-    # Sample times do not count as quota changes; the idle timer refreshes them.
+    # Sample times do not count as quota changes; time-driven changes (stale
+    # marker, expired windows) are scheduled through next_time_change().
     values = {}
     for name in ("codex", "claude"):
         item = usage[name]
         values[name] = {
             "name": item["name"],
             "stale": bool(item.get("stale")),
-            "values": [None if item[key]["used"] is None
-                       else round(item[key]["used"], 1) for key in ("short", "long")],
+            "values": [display_percent(item[key]["used"]) for key in ("short", "long")],
         }
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
@@ -131,6 +163,9 @@ class UsageMonitor:
         self.last_check_reason = "startup"
         self.last_check_at: float | None = None
         self.check_count = 0
+        self.next_time_change: float | None = None
+        self.claude_cli = False
+        self.claude_cli_error: str | None = None
         self.status: dict[str, Any] = {}
 
     def set_status(self, state: str, error: str | None = None) -> str:
@@ -155,6 +190,9 @@ class UsageMonitor:
             "last_check_reason": self.last_check_reason,
             "last_check_at": self.last_check_at,
             "checks_since_start": self.check_count,
+            "next_time_change_at": self.next_time_change,
+            "claude_cli_usage": self.claude_cli,
+            "claude_cli_usage_error": self.claude_cli_error,
             "port": self.port or "auto", "preview": str(self.output.resolve()),
         }
         write_json(self.runtime / "monitor-status.json", self.status)
@@ -166,6 +204,7 @@ class UsageMonitor:
         self.check_count += 1
         try:
             usage = all_usage()
+            self.next_time_change = next_time_change(usage)
             signature = usage_signature(usage)
             elapsed = time.time() - self.last_upload
             changed = signature != self.last_signature
@@ -176,8 +215,9 @@ class UsageMonitor:
             if time.monotonic() < self.retry_after:
                 return self.set_status("retry pending", self.status.get("error"))
             reason = "usage changed" if changed else "periodic refresh"
-            render(self.output, usage=usage)
-            frame = image_to_rgb565(self.output)
+            image = render_image(usage=usage)
+            save_preview(image, self.output)
+            frame = frame_from_image(image)
             with HubX(self.port) as hub:
                 info = hub.probe()
                 LOG.info("Updating %s on %s: %s", info.product, hub.port_name, reason)
@@ -203,12 +243,17 @@ def main() -> int:
     parser.add_argument("--min-upload-seconds", type=int, default=DEFAULT_MIN_UPLOAD_SECONDS,
                         help="minimum gap between uploads; default 60 seconds")
     parser.add_argument("--idle-refresh-seconds", type=int, default=DEFAULT_IDLE_REFRESH_SECONDS,
-                        help="refresh unchanged screens after this interval; default 900 seconds")
+                        help="refresh unchanged screens after this interval; default 21600 seconds (6 h)")
     parser.add_argument("--output", type=Path, default=PROJECT / "usage.png")
     parser.add_argument("--runtime-dir", type=Path, default=DEFAULT_RUNTIME)
     parser.add_argument("--once", action="store_true", help="one update attempt, then exit")
     parser.add_argument("--poll-only", action="store_true",
                         help="disable file events and use continuous polling")
+    parser.add_argument("--claude-cli-usage", action="store_true",
+                        help="opt-in: sample Claude usage by running `claude -p /usage` "
+                             "(local CLI command, no model call)")
+    parser.add_argument("--claude-cli-seconds", type=int, default=300,
+                        help="Claude CLI usage sampling interval; default 300, minimum 120")
     args = parser.parse_args()
     if args.poll_seconds < 5 or args.min_upload_seconds < 60:
         parser.error("poll must be >= 5 seconds and upload interval >= 60 seconds")
@@ -238,6 +283,23 @@ def main() -> int:
                  args.poll_seconds, args.min_upload_seconds, args.idle_refresh_seconds)
         exit_code = 0
         events = None
+        cli = None
+        if args.claude_cli_usage:
+            from claude_cli_usage import UsagePoller
+            cli = UsagePoller(args.claude_cli_seconds)
+            monitor.claude_cli = True
+            LOG.info("Claude CLI usage sampling enabled; interval=%ss", cli.interval)
+
+        def sample_cli() -> bool:
+            fresh = cli.run()
+            if cli.last_error != monitor.claude_cli_error:
+                if cli.last_error:
+                    LOG.warning("Claude CLI usage: %s", cli.last_error)
+                else:
+                    LOG.info("Claude CLI usage sampling working")
+            monitor.claude_cli_error = cli.last_error
+            return fresh
+
         try:
             from source_events import SourceEvents, next_check_delay
             events = SourceEvents(args.runtime_dir)
@@ -246,6 +308,8 @@ def main() -> int:
             monitor.conversation_active = events.active
             LOG.info("Source mode: %s; idle quota polling %s", monitor.source_mode,
                      "disabled" if native else "enabled")
+            if cli is not None:
+                sample_cli()
             state = monitor.poll("startup")
             last_check = time.monotonic()
             if args.once:
@@ -264,7 +328,16 @@ def main() -> int:
                     LOG.info("Quota check triggered: %s", change.reason)
                     monitor.poll(change.reason)
                     last_check = time.monotonic()
+                if cli is not None and cli.delay() <= 0:
+                    if sample_cli():
+                        monitor.poll("Claude CLI usage")
+                        last_check = time.monotonic()
+                    else:
+                        monitor.set_status(monitor.status.get("state", "up to date"),
+                                           monitor.status.get("error"))
                 delay = next_check_delay(monitor, active, native, last_check)
+                if cli is not None:
+                    delay = min(delay, cli.delay())
                 if delay <= 0:
                     monitor.poll("active conversation" if active else "periodic or queued refresh")
                     last_check = time.monotonic()

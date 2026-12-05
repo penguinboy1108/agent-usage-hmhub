@@ -24,6 +24,9 @@ class ClaudeUsageTests(unittest.TestCase):
         self.cache_patch = patch("hmhub.CACHE", self.cache)
         self.cache_patch.start()
         self.addCleanup(self.cache_patch.stop)
+        cli_patch = patch("hmhub.CLI_CACHE", Path(self.temporary.name) / "cli.json")
+        cli_patch.start()
+        self.addCleanup(cli_patch.stop)
 
     def write_history(self, version, samples):
         self.history.write_text(json.dumps({"version": version, "samples": samples}), encoding="utf-8")
@@ -65,6 +68,21 @@ class ClaudeUsageTests(unittest.TestCase):
         with patch("sys.stdin", io.StringIO('{"model": {}}')), contextlib.redirect_stdout(io.StringIO()):
             hmhub.capture_claude()
         self.assertEqual(self.cache.read_text(encoding="utf-8"), original)
+
+    def test_malformed_hook_input_prints_usage_instead_of_traceback(self):
+        out = io.StringIO()
+        with patch("sys.stdin", io.StringIO("not json")), contextlib.redirect_stdout(out):
+            hmhub.capture_claude()
+        self.assertIn("Claude", out.getvalue())
+        self.assertFalse(self.cache.exists())
+
+    def test_desktop_history_rereads_after_file_changes(self):
+        now = time.time()
+        self.write_history(2, [{"t": now * 1000, "u": {"fh": 10, "sd": 7}}])
+        self.assertEqual(hmhub.claude_usage()["short"]["used"], 10.0)
+        self.write_history(2, [{"t": now * 1000, "u": {"fh": 20, "sd": 7}},
+                               {"t": (now + 1) * 1000, "u": {"fh": 42, "sd": 7}}])
+        self.assertEqual(hmhub.claude_usage()["short"]["used"], 42.0)
 
     def test_corrupt_history_is_unknown_instead_of_zero(self):
         self.history.write_text("not json", encoding="utf-8")

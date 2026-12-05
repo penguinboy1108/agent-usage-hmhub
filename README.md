@@ -44,7 +44,7 @@ The monitor normally waits for native filesystem notifications instead of contin
 
 When a quota value or stale-data status changes, the display updates as soon as the minimum upload interval allows. Successful uploads remain at least **60 seconds** apart; changes during that interval are combined into the latest snapshot. A conversation ending does not force a flash write when the displayed values are unchanged.
 
-If nothing changes, the monitor refreshes the image **15 minutes** after the last successful upload. Restarting preserves the last upload record and does not bypass the minimum interval.
+If nothing changes, the monitor refreshes the image **6 hours** after the last successful upload (each refresh is a full Flash write, and it only updates the `Last update at` label). Clock-driven changes - the `old` marker after 30 minutes and expired 5h/7d windows - are scheduled for the exact moment they happen, so they do not depend on this refresh. Percentages are shown and compared in whole percent, so sub-1% noise does not cause uploads. Restarting preserves the last upload record and does not bypass the minimum interval.
 
 Filesystem monitoring uses `watchdog` and native Windows directory notifications. If monitoring cannot start, the program falls back to continuous polling. Use `--poll-only` to select that fallback explicitly. Codex session-log event names are an internal client format verified on the test PC, not a guaranteed public API.
 
@@ -53,10 +53,10 @@ A new sample timestamp alone does not count as a quota change; the periodic refr
 The image upload channel writes to device **flash storage**. The one-minute interval is an application rate limit, not a verified flash-endurance guarantee; active use causes more writes than the previous 15-minute minimum. Increase `--min-upload-seconds` to reduce upload frequency. The polling and unchanged-screen refresh intervals are also configurable:
 
 ```powershell
-python monitor.py --port COM3 --poll-seconds 15 --min-upload-seconds 60 --idle-refresh-seconds 900
+python monitor.py --port COM3 --poll-seconds 15 --min-upload-seconds 60 --idle-refresh-seconds 21600
 ```
 
-The top-right `UPD HH:MM` label is the image generation time, not a live clock. The time beside each account is that account's sample time.
+The top-right `Last update at HH:MM` label is the image generation time, not a live clock. The time beside each account is that account's sample time.
 
 ## Run in the background
 
@@ -138,7 +138,26 @@ To capture Claude Code's status-line input, merge the following into `~/.claude/
 
 After a Claude Code interaction, the hook writes a quota sample to `%LOCALAPPDATA%/agent-usage-hmhub/claude.json`. Initial input without `rate_limits` leaves the previous valid sample intact. See the [official Claude Code status-line documentation](https://code.claude.com/docs/en/statusline) for the fields.
 
-When both Claude sources are available, the monitor uses the newer sample.
+The Claude desktop app's Code tab does not run `statusLine`; this hook only works with the `claude` CLI in a terminal.
+
+### Claude CLI usage sampling (optional, off by default)
+
+Claude Desktop only records usage when it starts or when its usage page is opened, so the Claude line can go stale. To keep it current in the background, let the monitor run the Claude Code CLI's `/usage` command:
+
+```powershell
+.\hubx-monitor.cmd start --port COM3 --claude-cli-usage
+```
+
+**Read this before enabling it:**
+
+- Install the Claude Code CLI and run `claude` once to log in with your Claude subscription.
+- Every 5 minutes by default (`--claude-cli-seconds`, minimum 120) the monitor runs `claude -p /usage --no-session-persistence` and reads the "Current session" and "Current week (all models)" percentages. `/usage` is answered locally by the CLI: no model call, no usage cost, and no saved session.
+- This project never reads your credentials; the CLI manages its own login and token renewal. Results are cached in `%LOCALAPPDATA%/agent-usage-hmhub/claude-cli.json`.
+- `/usage` prints text meant for people. If a CLI update changes that text, the monitor reports "could not read Claude /usage output" in `hubx-monitor.cmd status` instead of showing guessed numbers.
+- The choice is remembered in `.runtime/options.json`, so later starts (including the USB plug-in prompt) keep it. Turn it off with `.\hubx-monitor.cmd stop` then `.\hubx-monitor.cmd start --no-claude-cli-usage`.
+- Test once with `python claude_cli_usage.py`.
+
+When several Claude sources are available, the monitor uses the newest sample.
 
 Run `python hmhub.py once` at any time to check values, sources, and sample times. All percentages mean **used**, not remaining. Checking more frequently does not make the clients produce fresh quota samples more frequently.
 

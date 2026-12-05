@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ WIDTH = 320
 HEIGHT = 170
 
 
+@lru_cache(maxsize=None)
 def _font(size: int, bold: bool = False) -> ImageFont.ImageFont:
     names = ["seguisb.ttf", "arialbd.ttf"] if bold else ["segoeui.ttf", "arial.ttf"]
     fonts = Path("C:/Windows/Fonts")
@@ -27,8 +29,14 @@ def _font(size: int, bold: bool = False) -> ImageFont.ImageFont:
     return ImageFont.load_default(size=size)
 
 
+def display_percent(value: Any) -> int | None:
+    """Whole-percent precision shared by the screen and the change signature."""
+    return None if value is None else int(round(float(value)))
+
+
 def _percent(value: Any) -> str:
-    return "--" if value is None else f"{round(float(value), 1):g}%"
+    shown = display_percent(value)
+    return "--" if shown is None else f"{shown}%"
 
 
 def _sample(item: dict[str, Any]) -> str:
@@ -64,7 +72,8 @@ def _row(draw: ImageDraw.ImageDraw, y: int, item: dict[str, Any], color: str) ->
         _bar(draw, x, y + 51, 132, value, color)
 
 
-def render(output: Path, demo: bool = False, usage: dict[str, Any] | None = None) -> Path:
+def render_image(demo: bool = False, usage: dict[str, Any] | None = None) -> Image.Image:
+    """Draw the screen in memory; callers convert it without a PNG round trip."""
     usage = all_usage() if usage is None else usage
     if demo:
         usage["codex"]["short"]["used"] = 25.0
@@ -79,14 +88,22 @@ def render(output: Path, demo: bool = False, usage: dict[str, Any] | None = None
     draw = ImageDraw.Draw(image)
     draw.text((12, 5), "DEMO USAGE" if demo else "AI USAGE",
               font=_font(13, bold=True), fill="#c7d5e3")
-    draw.text((307, 5), "UPD " + datetime.now().strftime("%H:%M"), font=_font(13),
+    draw.text((307, 5), "Last update at " + datetime.now().strftime("%H:%M"), font=_font(13),
               fill="#c7d5e3", anchor="rt")
     draw.line((12, 24, 308, 24), fill="#26394b", width=1)
     _row(draw, 29, usage["codex"], "#53d9b7")
     _row(draw, 96, usage["claude"], "#f3a678")
+    return image
+
+
+def save_preview(image: Image.Image, output: Path) -> Path:
     output.parent.mkdir(parents=True, exist_ok=True)
     image.save(output, format="PNG")
     return output.resolve()
+
+
+def render(output: Path, demo: bool = False, usage: dict[str, Any] | None = None) -> Path:
+    return save_preview(render_image(demo, usage), output)
 
 
 def main() -> None:

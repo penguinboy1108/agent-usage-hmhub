@@ -19,7 +19,19 @@ CACHE = (
     / "agent-usage-hmhub"
     / "claude.json"
 )
+# Written by claude_cli_usage.py when opt-in CLI /usage sampling is enabled.
+CLI_CACHE = CACHE.with_name("claude-cli.json")
 STALE_SECONDS = 30 * 60
+
+# Parsed results keyed by path and validated by (mtime_ns, size), so unchanged
+# session/history files are not re-read on every 15-second check.
+_CODEX_CACHE: dict[Path, tuple[tuple[int, int], tuple[dt.datetime, dict[str, Any]] | None]] = {}
+_DESKTOP_CACHE: dict[Path, tuple[tuple[int, int], list[tuple[float, dict[str, Any]]]]] = {}
+
+
+def _file_key(path: Path) -> tuple[int, int]:
+    stat = path.stat()
+    return stat.st_mtime_ns, stat.st_size
 
 
 def _valid_percent(value: Any) -> float | None:
@@ -76,43 +88,59 @@ def _tail_lines(path: Path, size: int = 512 * 1024) -> list[bytes]:
         return stream.readlines()
 
 
+def _codex_file_limits(path: Path) -> tuple[dt.datetime, dict[str, Any]] | None:
+    """Newest Codex quota snapshot in the tail of one session file."""
+    try:
+        for line in reversed(_tail_lines(path)):
+            if b'"rate_limits"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except (UnicodeError, ValueError):
+                continue
+            payload = event.get("payload") or {}
+            if event.get("type") != "event_msg" or payload.get("type") != "token_count":
+                continue
+            limits = payload.get("rate_limits") or {}
+            if limits.get("limit_id") not in (None, "codex") or not limits.get("primary"):
+                continue
+            stamp = dt.datetime.fromisoformat(
+                str(event["timestamp"]).replace("Z", "+00:00")
+            ).astimezone()
+            return stamp, limits
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        pass
+    return None
+
+
 def codex_usage() -> dict[str, Any]:
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    candidates: list[tuple[float, Path]] = []
+    candidates: list[tuple[int, Path, tuple[int, int]]] = []
     try:
-        paths = (home / "sessions").rglob("*.jsonl")
-        for path in paths:
+        for path in (home / "sessions").rglob("*.jsonl"):
             try:
-                candidates.append((path.stat().st_mtime, path))
+                key = _file_key(path)
             except OSError:
-                pass
+                continue
+            candidates.append((key[0], path, key))
     except OSError:
         pass
 
     latest: tuple[dt.datetime, dict[str, Any]] | None = None
-    for _, path in sorted(candidates, reverse=True)[:24]:
-        try:
-            for line in reversed(_tail_lines(path)):
-                if b'"rate_limits"' not in line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except (UnicodeError, ValueError):
-                    continue
-                payload = event.get("payload") or {}
-                if event.get("type") != "event_msg" or payload.get("type") != "token_count":
-                    continue
-                limits = payload.get("rate_limits") or {}
-                if limits.get("limit_id") not in (None, "codex") or not limits.get("primary"):
-                    continue
-                stamp = dt.datetime.fromisoformat(
-                    str(event["timestamp"]).replace("Z", "+00:00")
-                ).astimezone()
-                if latest is None or stamp > latest[0]:
-                    latest = (stamp, limits)
-                break
-        except (OSError, KeyError, ValueError, TypeError):
-            continue
+    recent = sorted(candidates, key=lambda item: item[0], reverse=True)[:24]
+    for _, path, key in recent:
+        cached = _CODEX_CACHE.get(path)
+        if cached is not None and cached[0] == key:
+            found = cached[1]
+        else:
+            found = _codex_file_limits(path)
+            _CODEX_CACHE[path] = (key, found)
+        if found is not None and (latest is None or found[0] > latest[0]):
+            latest = found
+    keep = {path for _, path, _ in recent}
+    for path in list(_CODEX_CACHE):
+        if path not in keep:
+            del _CODEX_CACHE[path]
 
     if latest is None:
         return _sample("Codex", "local session", None,
@@ -124,13 +152,14 @@ def codex_usage() -> dict[str, Any]:
                    _window(limits.get("secondary"), "used_percent", "resets_at"))
 
 
-def _claude_code_usage() -> dict[str, Any] | None:
+def _claude_code_usage(path: Path | None = None,
+                       source: str = "Claude Code") -> dict[str, Any] | None:
     try:
-        record = json.loads(CACHE.read_text(encoding="utf-8"))
+        record = json.loads((CACHE if path is None else path).read_text(encoding="utf-8"))
         stamp = _epoch(record.get("timestamp"))
         if stamp is None or not 0 < stamp <= time.time() + 300:
             return None
-        return _sample("Claude", "Claude Code", stamp,
+        return _sample("Claude", source, stamp,
                        _window(record.get("five_hour"), "used_percentage", "resets_at"),
                        _window(record.get("seven_day"), "used_percentage", "resets_at"))
     except (OSError, ValueError, TypeError, AttributeError, OverflowError):
@@ -152,28 +181,47 @@ def claude_history_paths() -> list[Path]:
     return paths
 
 
+def _desktop_samples(path: Path) -> list[tuple[float, dict[str, Any]]]:
+    record = json.loads(path.read_text(encoding="utf-8-sig"))
+    version = record.get("version")
+    if version not in (1, 2):
+        return []
+    samples = []
+    for sample in record.get("samples", []):
+        if not isinstance(sample, dict):
+            continue
+        stamp_ms = _epoch(sample.get("t"))
+        if stamp_ms is None:
+            continue
+        values = sample.get("u") if version == 2 else sample
+        if isinstance(values, dict):
+            samples.append((stamp_ms / 1000, values))
+    return samples
+
+
 def _claude_desktop_usage() -> dict[str, Any] | None:
     latest: tuple[float, dict[str, Any]] | None = None
+    seen: set[Path] = set()
     for path in claude_history_paths():
+        seen.add(path)
         try:
-            record = json.loads(path.read_text(encoding="utf-8-sig"))
-            version = record.get("version")
-            if version not in (1, 2):
-                continue
-            for sample in record.get("samples", []):
-                if not isinstance(sample, dict):
-                    continue
-                stamp_ms = _epoch(sample.get("t"))
-                if stamp_ms is None:
-                    continue
-                stamp = stamp_ms / 1000
-                values = sample.get("u") if version == 2 else sample
-                if not isinstance(values, dict) or not 0 < stamp <= time.time() + 300:
-                    continue
-                if latest is None or stamp > latest[0]:
-                    latest = (stamp, values)
+            key = _file_key(path)
+            cached = _DESKTOP_CACHE.get(path)
+            if cached is not None and cached[0] == key:
+                samples = cached[1]
+            else:
+                samples = _desktop_samples(path)
+                _DESKTOP_CACHE[path] = (key, samples)
         except (OSError, ValueError, TypeError, AttributeError):
+            _DESKTOP_CACHE.pop(path, None)
             continue
+        limit = time.time() + 300
+        for stamp, values in samples:
+            if 0 < stamp <= limit and (latest is None or stamp > latest[0]):
+                latest = (stamp, values)
+    for path in list(_DESKTOP_CACHE):
+        if path not in seen:
+            del _DESKTOP_CACHE[path]
     if latest is None:
         return None
     stamp, values = latest
@@ -183,7 +231,9 @@ def _claude_desktop_usage() -> dict[str, Any] | None:
 
 
 def claude_usage() -> dict[str, Any]:
-    samples = [item for item in (_claude_code_usage(), _claude_desktop_usage())
+    samples = [item for item in (_claude_code_usage(),
+                                 _claude_code_usage(CLI_CACHE, "Claude CLI"),
+                                 _claude_desktop_usage())
                if item is not None]
     if samples:
         return max(samples, key=lambda item: dt.datetime.fromisoformat(item["sample_time"]).timestamp())
@@ -198,8 +248,12 @@ def all_usage() -> dict[str, Any]:
 
 
 def capture_claude() -> None:
-    data = json.load(sys.stdin)
-    limits = data.get("rate_limits")
+    try:
+        data = json.load(sys.stdin)
+    except (OSError, ValueError):
+        data = None
+    # A malformed status-line payload must not print a traceback in the status bar.
+    limits = data.get("rate_limits") if isinstance(data, dict) else None
     # Claude Code omits this field before its first response. Keep a valid sample.
     if not isinstance(limits, dict) or not limits:
         print(format_usage(claude_usage()))

@@ -235,23 +235,46 @@ class HubX:
             raise
 
 
-def image_to_rgb565(path: Path) -> bytes:
-    try:
-        from PIL import Image, ImageOps
-    except ImportError as exc:
-        raise RuntimeError("Pillow is required: python -m pip install Pillow") from exc
-    with Image.open(path) as source:
-        image = ImageOps.contain(source.convert("RGB"), (DISPLAY_WIDTH, DISPLAY_HEIGHT))
+# RGB565 little-endian: low byte = GGGBBBBB, high byte = RRRRRGGG.
+_R_HIGH = bytes(v & 0xF8 for v in range(256))
+_G_HIGH = bytes(v >> 5 for v in range(256))
+_G_LOW = bytes((v & 0x1C) << 3 for v in range(256))
+_B_LOW = bytes(v >> 3 for v in range(256))
+
+
+def _or_bytes(first: bytes, second: bytes) -> bytes:
+    return (int.from_bytes(first, "little") | int.from_bytes(second, "little")).to_bytes(
+        len(first), "little")
+
+
+def frame_from_image(source) -> bytes:
+    """Letterbox a PIL image to the display and pack it as RGB565 little-endian.
+
+    Uses per-channel lookup tables instead of a per-pixel Python loop.
+    """
+    from PIL import Image, ImageOps
+
+    image = source.convert("RGB")
+    if image.size != (DISPLAY_WIDTH, DISPLAY_HEIGHT):
+        image = ImageOps.contain(image, (DISPLAY_WIDTH, DISPLAY_HEIGHT))
         canvas = Image.new("RGB", (DISPLAY_WIDTH, DISPLAY_HEIGHT), "black")
         canvas.paste(image, ((DISPLAY_WIDTH - image.width) // 2,
                              (DISPLAY_HEIGHT - image.height) // 2))
-        result = bytearray(FRAME_BYTES)
-        pixels = (canvas.get_flattened_data()
-                  if hasattr(canvas, "get_flattened_data") else canvas.getdata())
-        for index, (red, green, blue) in enumerate(pixels):
-            pixel = ((red & 0xF8) << 8) | ((green & 0xFC) << 3) | ((blue & 0xF8) >> 3)
-            struct.pack_into("<H", result, index * 2, pixel)
-        return bytes(result)
+        image = canvas
+    red, green, blue = (channel.tobytes() for channel in image.split())
+    result = bytearray(FRAME_BYTES)
+    result[0::2] = _or_bytes(green.translate(_G_LOW), blue.translate(_B_LOW))
+    result[1::2] = _or_bytes(red.translate(_R_HIGH), green.translate(_G_HIGH))
+    return bytes(result)
+
+
+def image_to_rgb565(path: Path) -> bytes:
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise RuntimeError("Pillow is required: python -m pip install Pillow") from exc
+    with Image.open(path) as source:
+        return frame_from_image(source)
 
 
 def _firmware_string(value: int) -> str:
