@@ -1,0 +1,79 @@
+# Agent Usage on HM HubX
+
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+Windows 本地监控器，使用 Python 3.11+：读取本机 Codex 与 Claude Desktop / Claude Code 的用量，把 `320 × 170` 画面通过 HubX 的 USB 串口上传。日常运行不访问 HM Lab 官网。
+
+已从 HM Lab HubX 网页驱动 1.3.7 确认：
+
+- 设备：`VID C019 / PID B300`，本机目前为 `COM3`
+- 串口：115200、8 数据位、1 停止位、无校验
+- 固定 253 字节二进制帧，CRC-8，多包请求式图片传输
+- 屏幕画面：`320 × 170`、RGB565 小端序
+
+## 第一次测试
+
+先关闭已连接设备的 HM Lab 网页，否则网页会占用 COM3。PowerShell 中运行：
+
+```powershell
+cd H:\hmhub
+python -m pip install -r requirements.txt
+python -m unittest discover -v
+python hmhub.py once
+python usage_image.py --output usage.png
+python hubx_serial.py --port COM3 probe
+```
+
+`probe` 只发送设备身份握手，不修改屏幕或配置。确认输出是 `HM HubX` 后，再执行一次实际写屏：
+
+```powershell
+python hubx_serial.py --port COM3 upload usage.png
+```
+
+监控器默认每 15 秒检查本地数据：用量数值或过期状态变化时，在满足最小写入间隔的下一轮检查更新屏幕；没有变化时，距离上次成功写屏满 15 分钟也会刷新一次画面时间。两次成功写屏至少间隔 60 秒，期间变化会合并为最新值；重启保留上次写屏记录，不会绕过间隔。“检查”不代表每次都绘图、上传。
+
+单纯的采样时间变化不计为用量变化，由 15 分钟定时刷新更新。仅在确实需要写屏时才绘图和转换像素，空闲检查不重复生成 PNG。顶部 `UPD HH:MM` 表示上次画面生成时间，不是实时钟表。
+
+当前仍通过图片下载通道写设备 FLASH；这个一分钟间隔是程序的限流策略，不是已验证的 Flash 寿命保证，活跃使用时写入次数会比旧版 15 分钟间隔更多。可以用 `--min-upload-seconds` 增大最小间隔，或用 `--poll-seconds`、`--idle-refresh-seconds` 调整检查与无变化刷新周期：
+
+```powershell
+python monitor.py --port COM3 --poll-seconds 15 --min-upload-seconds 60 --idle-refresh-seconds 900
+```
+
+后台启动、查看状态、停止（PowerShell 或双击启动文件均可）：
+
+```powershell
+.\hubx-monitor.cmd start --port COM3
+.\hubx-monitor.cmd status
+.\hubx-monitor.cmd stop
+```
+
+启动后不需要保持终端打开；没有配置 Windows 开机启动。状态和轮转日志保存在本目录 `.runtime`，程序使用进程锁避免重复启动。USB 断开或端口被网页占用时，每分钟自动重试。停止操作只通知本项目进程退出。
+
+如果希望在终端看实时日志：
+
+```powershell
+python monitor.py --port COM3
+```
+
+## 用量来源
+
+- Codex：读取当前 Windows 用户 `CODEX_HOME`（默认 `~/.codex`）最近会话里的本地配额快照。普通 ChatGPT 网页消息额度不在这些日志中。
+- Claude Desktop：自动查找 `%LOCALAPPDATA%/Claude-Data/*/plan-usage-history.json` 和 `%APPDATA%/Claude/plan-usage-history.json`。已核对本机客户端的 v1/v2 历史格式：`fh` 为五小时百分比、`sd` 为七天百分比；v2 的 `t` 是毫秒时间戳，数值位于 `u`。仅读取用量快照，不读取 Cookie 或登录凭据。可通过 `HMHUB_CLAUDE_HISTORY` 指定其他路径。
+- 该文件由 Claude Desktop 自己更新；客户端未运行、未刷新用量或暂停后台采样时，本监控器无法生成新数据。打开客户端的用量面板可触发其刷新。屏幕行尾显示采样时间，超过 30 分钟标为 `old`；没有重置时间的旧快照，五小时/七天后分别显示 `--`。这是本机客户端内部缓存格式，后续版本可能变化。
+- Claude Code：作为另一个可选来源，把状态栏输入交给本脚本。在 `~/.claude/settings.json` 合并（不需要为使用 Claude Desktop 而额外配置）：
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "python H:/hmhub/hmhub.py claude-hook"
+  }
+}
+```
+
+Claude Code 完成一次交互后会写入当前用户的 `%LOCALAPPDATA%/agent-usage-hmhub/claude.json`；初始输入缺少 `rate_limits` 时保留上一条有效采样。官方字段说明见 [Claude Code 状态栏文档](https://code.claude.com/docs/en/statusline)。两个来源同时存在时使用采样时间较新的一个。
+
+`python hmhub.py once` 可随时核对当前采样值、来源与时间。图顶端 `UPD` 时间是画面生成时间，行尾时间是账号数据采样时间。所有百分比均表示“已用”，不是剩余。检查频率提高不会让客户端产生更频繁的新采样。
+
+换到公司电脑时复制本目录的代码、安装两个依赖，在那台电脑登录对应客户端；不要复制个人账号凭据、会话、用量缓存或 `.runtime`。没有网络时可以显示已保存的快照；客户端取得最新账号用量仍需要访问相应服务。
