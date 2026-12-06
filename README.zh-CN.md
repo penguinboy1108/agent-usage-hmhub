@@ -120,6 +120,10 @@ Claude Code 完成一次交互后会写入当前用户的 `%LOCALAPPDATA%/agent-
 - `/usage` 输出的是给人看的文字；如果命令行更新后格式变了，`hubx-monitor.cmd status` 会显示"could not read Claude /usage output"，不会显示猜测的数字。
 - 开关会记在 `.runtime/options.json`，之后的启动（包括插入 HubX 时的提示）都会沿用；关闭时先 `.\hubx-monitor.cmd stop`，再 `.\hubx-monitor.cmd start --no-claude-cli-usage`。
 - 可以先用 `python claude_cli_usage.py` 测试一次。
+- 屏幕上 Claude 名字旁的标签显示当前数据来源：`CLI`、`DESKTOP` 或 `CODE`。
+- 来源提供重置时间时，百分比右侧显示重置时间：一天内显示 `reset 20:50`，更远显示 `reset Sat 13:00`（放不下时自动缩短）。Claude CLI 从 `/usage` 的 "resets ..." 文字解析，Codex 来自本地会话日志；Claude Desktop 的用量文件没有重置时间，所以 Desktop 模式下不显示。重置时间一过，该窗口显示 `--`，直到下一次采样。
+- CLI 模式下查询失败时，自动改用 Claude Desktop 的数据，标签变为琥珀色 `DESKTOP`，右上角显示原因和最后一次 CLI 成功查询的时间，例如 `CLI login expired · last 19:19`。原因分为：`CLI login expired`（未登录或登录过期，包括 `/usage` 只返回 "Total cost" 汇总的情况）、`CLI not found`、`CLI unavailable`（超时或输出格式无法识别）。
+- 登录过期时仍按正常间隔（默认 5 分钟）重试；用户重新运行 `claude` 登录后，下一次成功查询会自动切回 CLI 并刷新屏幕。其他错误的重试间隔更长。`hubx-monitor.cmd status` 和 `monitor-status.json` 里的 `claude_cli_usage_error_kind` 会显示原因。
 
 多个 Claude 来源同时存在时使用采样时间最新的一个。
 

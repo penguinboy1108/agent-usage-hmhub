@@ -135,6 +135,12 @@ def usage_signature(usage: dict[str, Any]) -> str:
             "name": item["name"],
             "stale": bool(item.get("stale")),
             "values": [display_percent(item[key]["used"]) for key in ("short", "long")],
+            # Reset times are drawn too; minute precision matches the screen.
+            "resets": [None if item[key].get("resets_at") is None
+                       else int(item[key]["resets_at"] // 60) for key in ("short", "long")],
+            # Source switches (CLI <-> Desktop fallback) must redraw the screen.
+            "mode": item.get("mode"),
+            "notice": item.get("notice"),
         }
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
@@ -166,6 +172,9 @@ class UsageMonitor:
         self.next_time_change: float | None = None
         self.claude_cli = False
         self.claude_cli_error: str | None = None
+        # UsagePoller.state() when CLI mode is on; passed to all_usage() so a
+        # failing CLI falls back to Desktop with an on-screen notice.
+        self.claude_cli_state: dict[str, Any] | None = None
         self.status: dict[str, Any] = {}
 
     def set_status(self, state: str, error: str | None = None) -> str:
@@ -193,6 +202,7 @@ class UsageMonitor:
             "next_time_change_at": self.next_time_change,
             "claude_cli_usage": self.claude_cli,
             "claude_cli_usage_error": self.claude_cli_error,
+            "claude_cli_usage_error_kind": (self.claude_cli_state or {}).get("kind"),
             "port": self.port or "auto", "preview": str(self.output.resolve()),
         }
         write_json(self.runtime / "monitor-status.json", self.status)
@@ -203,7 +213,7 @@ class UsageMonitor:
         self.last_check_at = time.time()
         self.check_count += 1
         try:
-            usage = all_usage()
+            usage = all_usage(self.claude_cli_state)
             self.next_time_change = next_time_change(usage)
             signature = usage_signature(usage)
             elapsed = time.time() - self.last_upload
@@ -288,17 +298,22 @@ def main() -> int:
             from claude_cli_usage import UsagePoller
             cli = UsagePoller(args.claude_cli_seconds)
             monitor.claude_cli = True
+            monitor.claude_cli_state = cli.state()
             LOG.info("Claude CLI usage sampling enabled; interval=%ss", cli.interval)
 
         def sample_cli() -> bool:
+            """Sample once; True when the screen needs a check (new data or CLI state change)."""
             fresh = cli.run()
-            if cli.last_error != monitor.claude_cli_error:
+            changed = cli.last_error != monitor.claude_cli_error
+            if changed:
                 if cli.last_error:
-                    LOG.warning("Claude CLI usage: %s", cli.last_error)
+                    LOG.warning("Claude CLI usage (%s): %s; showing Desktop until CLI works",
+                                cli.last_error_kind, cli.last_error)
                 else:
-                    LOG.info("Claude CLI usage sampling working")
+                    LOG.info("Claude CLI usage sampling working; showing CLI")
             monitor.claude_cli_error = cli.last_error
-            return fresh
+            monitor.claude_cli_state = cli.state()
+            return fresh or changed
 
         try:
             from source_events import SourceEvents, next_check_delay

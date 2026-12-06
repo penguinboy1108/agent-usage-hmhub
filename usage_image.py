@@ -61,14 +61,84 @@ def _bar(draw: ImageDraw.ImageDraw, x: int, y: int, width: int,
         draw.rounded_rectangle((x, y, x + used, y + 6), radius=3, fill=color)
 
 
+WARN = "#edbf69"     # amber: stale data / CLI fallback notice
+MUTED = "#8fa5ba"
+
+
+def _clock(value: str | None) -> str:
+    """HH:MM for today, MM-DD otherwise; 'never' when there is no timestamp."""
+    if not value:
+        return "never"
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return "?"
+    return stamp.strftime("%m-%d" if (datetime.now().astimezone() - stamp).days else "%H:%M")
+
+
+def _notice_candidates(item: dict[str, Any]) -> list[str]:
+    """Longest first; the first one that fits beside the mode badge is drawn."""
+    notice, last = item["notice"], _clock(item.get("cli_last_ok"))
+    short = notice.replace(" login", "")          # "CLI login expired" -> "CLI expired"
+    return [f"{notice} \u00b7 last {last}", f"{short} \u00b7 last {last}",
+            f"{short} \u00b7 {last}", short]
+
+
+def _reset_candidates(resets_at: float | None) -> list[str]:
+    """Reset labels, longest first; [] when the source gives no reset time.
+
+    Within a day: "reset 20:50". Further out: "reset Sat 13:00".
+    """
+    # A passed reset means the window already rolled over (shown as "--"); the
+    # old time would only mislead, so nothing is drawn until the next sample.
+    if resets_at is None or resets_at <= datetime.now().timestamp():
+        return []
+    stamp = datetime.fromtimestamp(resets_at).astimezone()
+    if stamp.timestamp() - datetime.now().timestamp() < 24 * 3600:
+        clock = stamp.strftime("%H:%M")
+        return [f"reset {clock}", clock]
+    day, clock = stamp.strftime("%a"), stamp.strftime("%H:%M")
+    return [f"reset {day} {clock}", f"{day} {clock}", day]
+
+
+def _badge(draw: ImageDraw.ImageDraw, x: int, y: int, text: str, color: str) -> int:
+    """Small outlined pill (e.g. CLI / DESKTOP); returns its right edge."""
+    font = _font(10, bold=True)
+    width = round(draw.textlength(text, font=font)) + 10
+    draw.rounded_rectangle((x, y, x + width, y + 15), radius=4, outline=color, width=1)
+    draw.text((x + width / 2, y + 8), text, font=font, fill=color, anchor="mm")
+    return x + width
+
+
 def _row(draw: ImageDraw.ImageDraw, y: int, item: dict[str, Any], color: str) -> None:
-    draw.text((12, y), item["name"], font=_font(20, bold=True), fill=color)
-    draw.text((307, y + 4), _sample(item), font=_font(12),
-              fill="#edbf69" if item.get("stale") else "#8fa5ba", anchor="rt")
-    values = [item["short"]["used"], item["long"]["used"]]
-    for x, label, value in zip((12, 164), ("5H", "7D"), values):
+    name_font = _font(20, bold=True)
+    draw.text((12, y), item["name"], font=name_font, fill=color)
+    left_edge = 12 + round(draw.textlength(item["name"], font=name_font))
+    if item.get("mode"):
+        # Which Claude source is on screen; amber while falling back from CLI.
+        left_edge = _badge(draw, left_edge + 8, y + 5, item["mode"].upper(),
+                           WARN if item.get("notice") else color)
+    if item.get("notice"):
+        small = _font(12)
+        text = next((c for c in _notice_candidates(item)
+                     if 307 - draw.textlength(c, font=small) >= left_edge + 8),
+                    _notice_candidates(item)[-1])
+        draw.text((307, y + 4), text, font=small, fill=WARN, anchor="rt")
+    else:
+        draw.text((307, y + 4), _sample(item), font=_font(12),
+                  fill=WARN if item.get("stale") else MUTED, anchor="rt")
+    value_font, reset_font = _font(16, bold=True), _font(11)
+    for x, key, label in ((12, "short", "5H"), (164, "long", "7D")):
+        value = item[key]["used"]
         draw.text((x, y + 29), label, font=_font(13, bold=True), fill="#9fb3c7")
-        draw.text((x + 29, y + 27), _percent(value), font=_font(16, bold=True), fill="white")
+        draw.text((x + 29, y + 27), _percent(value), font=value_font, fill="white")
+        # Reset time, right-aligned above the bar end, only when the source gives one
+        # (Claude CLI and Codex do; Claude Desktop does not).
+        value_end = x + 29 + draw.textlength(_percent(value), font=value_font)
+        reset = next((c for c in _reset_candidates(item[key].get("resets_at"))
+                      if x + 132 - draw.textlength(c, font=reset_font) >= value_end + 6), None)
+        if reset:
+            draw.text((x + 132, y + 32), reset, font=reset_font, fill=MUTED, anchor="rt")
         _bar(draw, x, y + 51, 132, value, color)
 
 

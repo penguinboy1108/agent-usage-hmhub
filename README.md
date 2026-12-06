@@ -156,6 +156,10 @@ Claude Desktop only records usage when it starts or when its usage page is opene
 - `/usage` prints text meant for people. If a CLI update changes that text, the monitor reports "could not read Claude /usage output" in `hubx-monitor.cmd status` instead of showing guessed numbers.
 - The choice is remembered in `.runtime/options.json`, so later starts (including the USB plug-in prompt) keep it. Turn it off with `.\hubx-monitor.cmd stop` then `.\hubx-monitor.cmd start --no-claude-cli-usage`.
 - Test once with `python claude_cli_usage.py`.
+- The badge next to "Claude" on the screen shows the active source: `CLI`, `DESKTOP` or `CODE`.
+- When the source provides it, the reset time is shown right of each percentage: `reset 20:50` within a day, `reset Sat 13:00` further out (shortened if it does not fit). Claude CLI times come from the "resets ..." text of `/usage`, Codex times from its session logs; the Claude Desktop usage file has no reset times, so none are shown in Desktop mode. Once a reset passes, that window shows `--` until the next sample.
+- In CLI mode, if a CLI sample fails the screen falls back to Claude Desktop data: the badge turns amber `DESKTOP` and the top-right shows the reason plus the time of the last good CLI sample, e.g. `CLI login expired · last 19:19`. Reasons: `CLI login expired` (not signed in or session expired, including `/usage` printing only the "Total cost" summary), `CLI not found`, `CLI unavailable` (timeout or unrecognised output).
+- Login failures are retried at the normal interval (5 minutes by default), so after you sign in again with `claude` the next good sample switches the screen back to CLI. Other failures back off longer. The reason is also in `claude_cli_usage_error_kind` in `monitor-status.json`.
 
 When several Claude sources are available, the monitor uses the newest sample.
 

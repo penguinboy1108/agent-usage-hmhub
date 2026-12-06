@@ -24,7 +24,7 @@ class MonitorTests(unittest.TestCase):
         self.runtime = Path(self.temporary.name)
         self.data = quota()
         self.patches = [
-            patch("monitor.all_usage", side_effect=lambda: copy.deepcopy(self.data)),
+            patch("monitor.all_usage", side_effect=lambda *_: copy.deepcopy(self.data)),
             patch("monitor.render_image"), patch("monitor.save_preview"),
             patch("monitor.frame_from_image", return_value=b"frame"),
             patch("monitor.HubX"),

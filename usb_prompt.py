@@ -161,7 +161,8 @@ def listen(*, check_only: bool = False) -> dict:
     retries = 0
 
     def ask(port: str) -> bool:
-        message = (f"已检测到 HM HubX（{port}）。\n是否启动用量监控？\n\n"
+        # Local change: English-only prompt text (was bilingual Chinese/English).
+        message = (f"HM HubX detected on {port}.\n\n"
                    "Start the local usage monitor?")
         return user.MessageBoxW(hwnd, message, "HM HubX Usage Monitor", 4 | 0x20 | 0x10000 | 0x40000) == 6
 

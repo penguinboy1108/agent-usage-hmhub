@@ -230,21 +230,57 @@ def _claude_desktop_usage() -> dict[str, Any] | None:
                    _window({"used": values.get("sd")}, "used", "resets_at"))
 
 
-def claude_usage() -> dict[str, Any]:
-    samples = [item for item in (_claude_code_usage(),
-                                 _claude_code_usage(CLI_CACHE, "Claude CLI"),
-                                 _claude_desktop_usage())
-               if item is not None]
-    if samples:
-        return max(samples, key=lambda item: dt.datetime.fromisoformat(item["sample_time"]).timestamp())
-    return _sample("Claude", "waiting", None,
-                   _window(None, "used_percentage", "resets_at"),
-                   _window(None, "used_percentage", "resets_at"))
+# Short mode label shown on the screen next to "Claude", by data source.
+CLAUDE_MODES = {"Claude CLI": "CLI", "Claude Desktop": "Desktop", "Claude Code": "Code"}
+
+# Screen notice when CLI mode is on but the last CLI sample failed, by
+# claude_cli_usage.UsageUnavailable.kind.
+CLI_NOTICES = {"login": "CLI login expired", "missing": "CLI not found"}
+CLI_NOTICE_DEFAULT = "CLI unavailable"
 
 
-def all_usage() -> dict[str, Any]:
+def _newest(samples: list[dict[str, Any]]) -> dict[str, Any] | None:
+    samples = [item for item in samples if item is not None]
+    if not samples:
+        return None
+    return max(samples, key=lambda item: dt.datetime.fromisoformat(item["sample_time"]).timestamp())
+
+
+def claude_usage(cli: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Pick the Claude sample to show.
+
+    ``cli`` is the monitor's CLI mode state (claude_cli_usage.UsagePoller.state()).
+    - CLI mode off (None): newest of Claude Code hook, CLI cache and Desktop.
+    - CLI mode on and working: the CLI sample.
+    - CLI mode on but failing: fall back to the newest non-CLI sample (Desktop),
+      and attach a notice plus the time of the last good CLI sample, so the
+      screen says why it is not on CLI. The CLI keeps being retried by the
+      monitor; the next good sample switches the screen back automatically.
+    """
+    hook = _claude_code_usage()
+    cli_sample = _claude_code_usage(CLI_CACHE, "Claude CLI")
+    desktop = _claude_desktop_usage()
+    notice = None
+    if cli and cli.get("enabled") and cli.get("error"):
+        chosen = _newest([hook, desktop])
+        notice = CLI_NOTICES.get(cli.get("kind") or "", CLI_NOTICE_DEFAULT)
+    elif cli and cli.get("enabled") and cli_sample is not None:
+        chosen = cli_sample
+    else:
+        chosen = _newest([hook, cli_sample, desktop])
+    if chosen is None:
+        chosen = _sample("Claude", "waiting", None,
+                         _window(None, "used_percentage", "resets_at"),
+                         _window(None, "used_percentage", "resets_at"))
+    chosen["mode"] = CLAUDE_MODES.get(chosen["source"])
+    chosen["notice"] = notice
+    chosen["cli_last_ok"] = cli_sample["sample_time"] if (notice and cli_sample) else None
+    return chosen
+
+
+def all_usage(cli: dict[str, Any] | None = None) -> dict[str, Any]:
     return {"generated_at": dt.datetime.now().astimezone().isoformat(),
-            "codex": codex_usage(), "claude": claude_usage()}
+            "codex": codex_usage(), "claude": claude_usage(cli)}
 
 
 def capture_claude() -> None:
@@ -287,10 +323,15 @@ def format_usage(item: dict[str, Any]) -> str:
             sample = dt.datetime.fromisoformat(stamp).strftime("%m-%d %H:%M")
         except ValueError:
             sample = str(stamp)
+    notice = ""
+    if item.get("notice"):
+        last = item.get("cli_last_ok")
+        last = dt.datetime.fromisoformat(last).strftime("%m-%d %H:%M") if last else "never"
+        notice = f"; {item['notice']}, last CLI sample {last}"
     return (
         f"{item['name']:<12} 5h {_percent(item['short']['used']):>5}  "
         f"7d {_percent(item['long']['used']):>5}  ({sample}; "
-        f"{item.get('source', 'local')}{'; stale' if item.get('stale') else ''})"
+        f"{item.get('source', 'local')}{'; stale' if item.get('stale') else ''}{notice})"
     )
 
 
