@@ -4,6 +4,8 @@
 
 A local Windows monitor for Codex and Claude Desktop / Claude Code account usage. It reads quota snapshots from the current PC and uploads a `320 × 170` display image to HM HubX over USB serial. Requires Python 3.11+. Normal operation does not access the HM Lab website.
 
+For other device functions, USB/HID capabilities and the separate read-only explorer, see [Hardware discovery](docs/hardware-discovery.md).
+
 ## Hardware and protocol
 
 Confirmed against the HM Lab HubX web driver 1.3.7 and tested on a connected HubX:

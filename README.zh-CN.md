@@ -4,6 +4,8 @@
 
 Windows 本地监控器，使用 Python 3.11+：读取本机 Codex 与 Claude Desktop / Claude Code 的用量，把 `320 × 170` 画面通过 HubX 的 USB 串口上传。日常运行不访问 HM Lab 官网。
 
+设备的其他功能、USB/HID 能力和独立只读探测工具见[硬件能力探测记录](docs/hardware-discovery.zh-CN.md)。
+
 已从 HM Lab HubX 网页驱动 1.3.7 确认：
 
 - 设备：`VID C019 / PID B300`，本机目前为 `COM3`
